@@ -257,3 +257,25 @@ def test_invalid_propulsion_efficiency_raises_error():
         ShipConfig.assign_config(init_mode='from_dict', config_dict=invalid_config)
 
     assert excinfo.value.code == WRTErrorCodes.CONFIG_INVALID
+
+
+def test_get_weather_data_reuses_loaded_dataset(monkeypatch):
+    """Tests that the weather file is read once and the loaded dataset is reused on later calls."""
+    pol = basic_test_func.create_dummy_Direct_Power_Ship('simpleship')
+
+    opened_files = []
+    open_dataset = xr.open_dataset
+
+    def counting_open_dataset(*args, **kwargs):
+        opened_files.append(args[0])
+        return open_dataset(*args, **kwargs)
+
+    monkeypatch.setattr(xr, "open_dataset", counting_open_dataset)
+
+    first = pol.get_weather_data()
+    second = pol.get_weather_data()
+    third = pol.get_weather_data()
+
+    assert second is first
+    assert third is first
+    assert len(opened_files) <= 1
