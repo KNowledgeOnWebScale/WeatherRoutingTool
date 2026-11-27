@@ -13,6 +13,7 @@ import sqlalchemy
 import xarray as xr
 from global_land_mask import globe
 from maridatadownloader import BoxSubset, get_downloader
+from scipy.interpolate import RegularGridInterpolator
 from shapely.geometry import Point, LineString, box
 from shapely.strtree import STRtree
 
@@ -565,6 +566,8 @@ class WaterDepth(NegativeContraint):
         self.map_size = map_size
 
         self.depth_data = None
+        self._depth_interpolator = None
+        self._depth_interpolator_source = None
 
         if data_mode == 'skip':
             return
@@ -673,11 +676,32 @@ class WaterDepth(NegativeContraint):
         # form.print_step('current_depth:' + str(self.current_depth), 1)
         return return_value
 
+    def get_depth_interpolator(self):
+        """
+        Return a linear interpolator for the depth variable ``z``. Built once and reused afterwards.
+
+        Only the map widened by 1° is loaded into memory, so large depth files can still be used. 
+        The interpolator is rebuilt if ``depth_data`` is replaced.
+
+        :return: interpolator that takes an array of (latitude, longitude) pairs
+        :rtype: scipy.interpolate.RegularGridInterpolator
+        """
+        if self._depth_interpolator is None or self._depth_interpolator_source is not self.depth_data:
+            depth = self.depth_data["z"].transpose("latitude", "longitude").sortby("latitude").sortby("longitude")
+            if self.map_size is not None:
+                area = self.map_size.get_widened_map(1)
+                if area.lat1 < area.lat2 and area.lon1 < area.lon2:
+                    depth = depth.sel(latitude=slice(area.lat1, area.lat2), longitude=slice(area.lon1, area.lon2))
+            depth = depth.load()
+            self._depth_interpolator = RegularGridInterpolator(
+                (depth["latitude"].to_numpy(), depth["longitude"].to_numpy()), depth.to_numpy(),
+                method="linear", bounds_error=False, fill_value=np.nan)
+            self._depth_interpolator_source = self.depth_data
+        return self._depth_interpolator
+
     def check_depth(self, lat, lon, time):
-        lat_da = xr.DataArray(lat, dims="dummy")
-        lon_da = xr.DataArray(lon, dims="dummy")
-        rounded_ds = self.depth_data["z"].interp(latitude=lat_da, longitude=lon_da, method="linear")
-        self.current_depth = rounded_ds.to_numpy()
+        points = np.column_stack((np.asarray(lat, dtype=float), np.asarray(lon, dtype=float)))
+        self.current_depth = self.get_depth_interpolator()(points)
 
     def print_info(self):
         logger.info(form.get_log_step("minimum water depth=" + str(self.min_depth) + "m", 1))

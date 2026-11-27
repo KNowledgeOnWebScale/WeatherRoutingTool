@@ -244,3 +244,36 @@ def test_check_crossing_stay_in_time_partly_out_of_range():
     is_constrained = stay_in_time.check_crossing(lat_start, lon_start, lat_end, lon_end, time_start)
 
     assert np.array_equal(ref_is_constrained, is_constrained)
+
+
+def test_check_depth_matches_xarray_interpolation():
+    """Tests that check_depth returns the values of xarray's linear interpolation, with NaN outside the data."""
+    dirname = os.path.dirname(__file__)
+    depthfile = os.path.join(dirname, 'data/reduced_testdata_depth.nc')
+    waterdepth = WaterDepth("from_file", 20, Map(50, 0, 55, 5), depthfile)
+
+    # the depth file covers 51-53°N and 2-3°E, so some of these points lie outside the data
+    rng = np.random.default_rng(1)
+    lat = rng.uniform(50.5, 53.5, 500)
+    lon = rng.uniform(1.5, 3.5, 500)
+    expected = waterdepth.depth_data["z"].interp(latitude=xr.DataArray(lat, dims="points"),
+                                                 longitude=xr.DataArray(lon, dims="points"),
+                                                 method="linear").to_numpy()
+
+    depth = waterdepth.get_current_depth(lat, lon)
+
+    assert np.isnan(expected).any() and not np.isnan(expected).all()
+    np.testing.assert_allclose(depth, expected, rtol=0, atol=1e-6, equal_nan=True)
+
+
+def test_depth_interpolator_is_reused():
+    """Tests that the depth interpolator is built once and rebuilt only when the depth data is replaced."""
+    dirname = os.path.dirname(__file__)
+    depthfile = os.path.join(dirname, 'data/reduced_testdata_depth.nc')
+    waterdepth = WaterDepth("from_file", 20, Map(50, 0, 55, 5), depthfile)
+
+    first = waterdepth.get_depth_interpolator()
+    assert waterdepth.get_depth_interpolator() is first
+
+    waterdepth.depth_data = waterdepth.depth_data.copy()
+    assert waterdepth.get_depth_interpolator() is not first
