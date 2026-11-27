@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 import os
 
 import numpy as np
@@ -279,3 +279,49 @@ def test_get_weather_data_reuses_loaded_dataset(monkeypatch):
     assert second is first
     assert third is first
     assert len(opened_files) <= 1
+
+
+@pytest.mark.parametrize("time_type", ["datetime", "datetime64[ns]"])
+def test_evaluate_weather_matches_lookups_point_by_point(time_type):
+    """Tests that evaluate_weather returns the same values as looking up each point on its own."""
+    pol = basic_test_func.create_dummy_Direct_Power_Ship('simpleship')
+    weather_data = pol.get_weather_data()
+
+    # The weather data cover 37-42°N, 1-15°E and 1 April 09:00 to 5 April 06:00 in steps of 3 h. Some points lie
+    # outside, where the nearest edge value is used, and some times lie exactly halfway between two time steps.
+    rng = np.random.default_rng(1)
+    n = 100
+    lats = rng.uniform(36.5, 42.5, n)
+    lons = rng.uniform(0.5, 15.5, n)
+    hours = rng.uniform(-6, 99, n)
+    hours[:10] = 1.5 + 3 * np.arange(10)
+    times = np.array([datetime(2025, 4, 1, 9) + timedelta(hours=float(h)) for h in hours])
+    if time_type == "datetime64[ns]":
+        times = times.astype("datetime64[ns]")
+
+    def point_by_point(name, height=None, depth=None):
+        return np.array([pol.approx_weather(weather_data[name], lats[i], lons[i], times[i], height, depth)
+                         for i in range(n)], dtype='float32')
+
+    air_temperature = point_by_point('Temperature_surface') * u.Kelvin
+    expected = {
+        'wave_direction': point_by_point('VMDR') * u.radian,
+        'wave_period': point_by_point('VTPK') * u.second,
+        'wave_height': point_by_point('VHM0') * u.meter,
+        'u_wind_speed': point_by_point('u-component_of_wind_height_above_ground', height=10) * u.meter / u.second,
+        'v_wind_speed': point_by_point('v-component_of_wind_height_above_ground', height=10) * u.meter / u.second,
+        'u_currents': point_by_point('utotal', depth=0.5) * u.meter / u.second,
+        'v_currents': point_by_point('vtotal', depth=0.5) * u.meter / u.second,
+        'pressure': point_by_point('Pressure_reduced_to_MSL_msl') * u.kg / (u.meter * u.second ** 2),
+        'air_temperature': air_temperature.to(u.deg_C, equivalencies=u.temperature()),
+        'salinity': point_by_point('so', depth=0.5) * 0.001 * u.dimensionless_unscaled,
+        'water_temperature': point_by_point('thetao', depth=0.5) * u.deg_C,
+    }
+
+    ship_params = pol.get_ship_parameters(np.zeros(n) * u.degree, lats, lons, times,
+                                          np.full(n, 6) * u.meter / u.second)
+
+    for name, value in expected.items():
+        result = getattr(ship_params, name)
+        assert result.unit == value.unit, name
+        np.testing.assert_array_equal(result.value, value.value, err_msg=name)

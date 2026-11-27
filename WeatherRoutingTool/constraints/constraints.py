@@ -680,7 +680,7 @@ class WaterDepth(NegativeContraint):
         """
         Return a linear interpolator for the depth variable ``z``. Built once and reused afterwards.
 
-        Only the map widened by 1° is loaded into memory, so large depth files can still be used. 
+        Only the map widened by 1° is loaded into memory, so large depth files can still be used.
         The interpolator is rebuilt if ``depth_data`` is replaced.
 
         :return: interpolator that takes an array of (latitude, longitude) pairs

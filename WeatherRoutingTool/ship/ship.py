@@ -125,7 +125,8 @@ class Boat(ABC):
 
         This method reads the NetCDF file referenced by ``self.weather_path`` and
         interpolates (nearest) the required variables to the provided
-        coordinates and times. The populated fields on ``ship_params`` include
+        coordinates and times. All points are looked up at once for each
+        variable. The populated fields on ``ship_params`` include
         wave height, wave period, wave direction, wind and current components,
         pressure, temperatures and salinity.
 
@@ -141,19 +142,6 @@ class Boat(ABC):
         :rtype: ShipParams
         """
         weather_data = self.get_weather_data()
-        n_coords = len(lats)
-
-        wave_height = []
-        wave_direction = []
-        wave_period = []
-        u_wind_speed = []
-        v_wind_speed = []
-        u_currents = []
-        v_currents = []
-        pressure = []
-        air_temperature = []
-        salinity = []
-        water_temperature = []
 
         if self.time_min_max == [None, None]:
             self.time_min_max = [weather_data['time'].min(), weather_data['time'].max()]
@@ -167,47 +155,53 @@ class Boat(ABC):
             # print(f'longitude range: {self.lon_min_max[0]} - {self.lon_min_max[1]}')
             # print('XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX')
 
-        for i_coord in range(0, n_coords):
-            wave_direction.append(
-                self.approx_weather(weather_data['VMDR'], lats[i_coord], lons[i_coord], time[i_coord]))
-            wave_period.append(self.approx_weather(weather_data['VTPK'], lats[i_coord], lons[i_coord], time[i_coord]))
-            wave_height.append(self.approx_weather(weather_data['VHM0'], lats[i_coord], lons[i_coord], time[i_coord]))
-            v_currents.append(
-                self.approx_weather(weather_data['vtotal'], lats[i_coord], lons[i_coord], time[i_coord], None, 0.5))
-            u_currents.append(
-                self.approx_weather(weather_data['utotal'], lats[i_coord], lons[i_coord], time[i_coord], None, 0.5))
-            pressure.append(
-                self.approx_weather(weather_data['Pressure_reduced_to_MSL_msl'], lats[i_coord], lons[i_coord],
-                                    time[i_coord]))
-            water_temperature.append(
-                self.approx_weather(weather_data['thetao'], lats[i_coord], lons[i_coord], time[i_coord], None, 0.5))
-            salinity.append(
-                self.approx_weather(weather_data['so'], lats[i_coord], lons[i_coord], time[i_coord], None, 0.5))
-            air_temperature.append(
-                self.approx_weather(weather_data['Temperature_surface'], lats[i_coord], lons[i_coord], time[i_coord]))
-            u_wind_speed.append(
-                self.approx_weather(weather_data['u-component_of_wind_height_above_ground'], lats[i_coord],
-                                    lons[i_coord], time[i_coord], 10))
-            v_wind_speed.append(
-                self.approx_weather(weather_data['v-component_of_wind_height_above_ground'], lats[i_coord],
-                                    lons[i_coord], time[i_coord], 10))
+        # The three indexers share the dimension 'points', so each point gets its own nearest grid value
+        # (pointwise selection) and every variable needs only one lookup.
+        lat_points = xr.DataArray(np.asarray(lats, dtype=float), dims='points')
+        lon_points = xr.DataArray(np.asarray(lons, dtype=float), dims='points')
+        time_points = xr.DataArray(np.asarray(time, dtype='datetime64[ns]'), dims='points')
 
-        ship_params.wave_direction = np.array(wave_direction, dtype='float32') * u.radian
-        ship_params.wave_period = np.array(wave_period, dtype='float32') * u.second
-        ship_params.wave_height = np.array(wave_height, dtype='float32') * u.meter
-        ship_params.u_wind_speed = np.array(u_wind_speed, dtype='float32') * u.meter / u.second
-        ship_params.v_wind_speed = np.array(v_wind_speed, dtype='float32') * u.meter / u.second
-        ship_params.v_currents = np.array(v_currents, dtype='float32') * u.meter / u.second
-        ship_params.u_currents = np.array(u_currents, dtype='float32') * u.meter / u.second
-        ship_params.pressure = np.array(pressure, dtype='float32') * u.kg / (u.meter * u.second ** 2)
-        ship_params.air_temperature = np.array(air_temperature, dtype='float32') * u.Kelvin
+        def lookup(name, height=None, depth=None):
+            values = self.approx_weather(weather_data[name], lat_points, lon_points, time_points, height, depth)
+            return values.astype('float32')
+
+        ship_params.wave_direction = lookup('VMDR') * u.radian
+        ship_params.wave_period = lookup('VTPK') * u.second
+        ship_params.wave_height = lookup('VHM0') * u.meter
+        ship_params.u_wind_speed = lookup('u-component_of_wind_height_above_ground', height=10) * u.meter / u.second
+        ship_params.v_wind_speed = lookup('v-component_of_wind_height_above_ground', height=10) * u.meter / u.second
+        ship_params.v_currents = lookup('vtotal', depth=0.5) * u.meter / u.second
+        ship_params.u_currents = lookup('utotal', depth=0.5) * u.meter / u.second
+        ship_params.pressure = lookup('Pressure_reduced_to_MSL_msl') * u.kg / (u.meter * u.second ** 2)
+        ship_params.air_temperature = lookup('Temperature_surface') * u.Kelvin
         ship_params.air_temperature = ship_params.air_temperature.to(u.deg_C, equivalencies=u.temperature())
-        ship_params.salinity = np.array(salinity, dtype='float32') * 0.001 * u.dimensionless_unscaled
-        ship_params.water_temperature = np.array(water_temperature, dtype='float32') * u.deg_C
+        ship_params.salinity = lookup('so', depth=0.5) * 0.001 * u.dimensionless_unscaled
+        ship_params.water_temperature = lookup('thetao', depth=0.5) * u.deg_C
 
         return ship_params
 
     def approx_weather(self, var, lats, lons, time, height=None, depth=None):
+        """Return the values of a weather variable at the grid points nearest to the given positions and times.
+
+        ``lats``, ``lons`` and ``time`` are either single values or `xarray.DataArray` objects that share one
+        dimension. In the latter case, each point gets its own nearest grid value, so many points can be looked up
+        in one call. Missing values are returned as 0.
+
+        :param var: weather variable to look up.
+        :type var: xarray.DataArray
+        :param lats: latitudes.
+        :type lats: float or xarray.DataArray
+        :param lons: longitudes.
+        :type lons: float or xarray.DataArray
+        :param time: times.
+        :type time: datetime-like or xarray.DataArray
+        :param height: height above ground in metres, for variables that have this dimension.
+        :type height: float, optional
+        :param depth: depth in metres, for variables that have this dimension.
+        :type depth: float, optional
+        :return: values at the nearest grid points.
+        :rtype: numpy.ndarray
+        """
 
         # self.check_value_in_range(lats, lons, time)
 
