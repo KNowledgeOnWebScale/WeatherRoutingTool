@@ -253,6 +253,28 @@ def test_check_depth_matches_xarray_interpolation(data_dir):
     np.testing.assert_allclose(depth, expected, rtol=0, atol=1e-6, equal_nan=True)
 
 
+def test_check_depth_outside_widened_map():
+    """Tests that points beyond the widened map get the depth from the data, and NaN only outside the data."""
+    lat = np.linspace(50, 56, 61)
+    lon = np.linspace(0, 8, 81)
+    z = np.random.default_rng(1).uniform(-100, 10, (lat.size, lon.size))
+    waterdepth = WaterDepth("skip", 20, Map(52, 3, 53, 4))
+    waterdepth.depth_data = xr.Dataset({"z": (("latitude", "longitude"), z)},
+                                       coords={"latitude": lat, "longitude": lon})
+
+    # on the map, north and east of the widened map (51-54°N, 2-5°E), and outside the data
+    lats = np.array([52.55, 55.03, 52.55, 57.0])
+    lons = np.array([3.14, 3.14, 7.21, 3.14])
+    expected = waterdepth.depth_data["z"].interp(latitude=xr.DataArray(lats, dims="points"),
+                                                 longitude=xr.DataArray(lons, dims="points"),
+                                                 method="linear").to_numpy()
+
+    depth = waterdepth.get_current_depth(lats, lons)
+
+    np.testing.assert_array_equal(np.isnan(depth), [False, False, False, True])
+    np.testing.assert_allclose(depth, expected, rtol=1e-12, equal_nan=True)
+
+
 def test_depth_interpolator_is_reused(data_dir):
     """Tests that the depth interpolator is built once and rebuilt only when the depth data is replaced."""
     depthfile = os.path.join(data_dir, 'reduced_testdata_depth.nc')

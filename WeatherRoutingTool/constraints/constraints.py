@@ -701,7 +701,20 @@ class WaterDepth(NegativeContraint):
 
     def check_depth(self, lat, lon, time):
         points = np.column_stack((np.asarray(lat, dtype=float), np.asarray(lon, dtype=float)))
-        self.current_depth = self.get_depth_interpolator()(points)
+        interpolator = self.get_depth_interpolator()
+        depth = interpolator(points)
+
+        # The interpolator only holds the widened map. If the depth data reach further,
+        # points beyond the widened map are interpolated from the full data.
+        if interpolator.values.size < self.depth_data["z"].size:
+            lats, lons = interpolator.grid
+            outside = ((points[:, 0] < lats[0]) | (points[:, 0] > lats[-1])
+                       | (points[:, 1] < lons[0]) | (points[:, 1] > lons[-1]))
+            if outside.any():
+                depth[outside] = self.depth_data["z"].interp(
+                    latitude=xr.DataArray(points[outside, 0], dims="points"),
+                    longitude=xr.DataArray(points[outside, 1], dims="points"), method="linear").to_numpy()
+        self.current_depth = depth
 
     def print_info(self):
         logger.info(form.get_log_step("minimum water depth=" + str(self.min_depth) + "m", 1))
